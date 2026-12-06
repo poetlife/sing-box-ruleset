@@ -6,25 +6,11 @@
 
 - 框架：`loguru`（已在 `convert.py` 中接入）
 - 格式：
-  - 控制台：人类可读的纯文本（含时间戳、级别、消息）
-  - 文件（如需落盘审计或 CI 归档）：结构化 JSON，每行一条记录（JSON Lines，通过 `logger.add(..., serialize=True)` 启用）
-- JSON Schema（文件输出字段定义）：
-  ```json
-  {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "type": "object",
-    "required": ["timestamp", "level", "message", "trace_id"],
-    "properties": {
-      "timestamp": { "type": "string", "format": "date-time", "description": "ISO 8601 UTC 时间" },
-      "level":     { "type": "string", "enum": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] },
-      "message":   { "type": "string" },
-      "logger":    { "type": "string", "description": "logger 名称 / 模块路径" },
-      "trace_id":  { "type": "string", "description": "链路追踪 ID，用于串联同一批次/请求的事件链" },
-      "extra":     { "type": "object", "description": "业务自定义字段，任意键值对" }
-    }
-  }
-  ```
-- 级别约定：ERROR=需要立即处理的故障（如 YAML 解析失败、`sing-box` 编译返回非零退出码）；WARN=可恢复的异常（如规则中出现目标格式不支持而被忽略的键）；INFO=关键业务事件（处理文件、导出产物路径）；DEBUG=开发调试
+  - 控制台：人类可读的纯文本（含时间戳、级别、消息），当前默认且唯一启用的 sink
+  - 文件（可选扩展）：结构化 JSON，每行一条记录（JSON Lines），通过 `logger.add(..., serialize=True)` 启用；当前仓库未默认落盘
+  - 不要为了“看起来结构化”而伪造字段：未接入的 `trace_id` 不写，待真正需要跨批次串联时再启用
+- 文件 sink 若启用，以 `logger.add(..., serialize=True)` 的实际 JSON 结构为准，至少保留时间、级别、消息、异常与业务上下文字段；不要另造一套与 loguru 输出不一致的 schema。`trace_id` 为可选扩展，当前代码未自动注入。
+- 级别约定：ERROR=需要立即处理的故障（如 YAML/远程规则解析失败、`sing-box` 编译返回非零退出码或产物缺失）；WARN=可恢复的异常（如规则中出现目标格式不支持而被忽略的键、远程过滤器移除全部规则）；INFO=关键业务事件（处理文件、拉取 URL、导出产物路径、规则摘要）；DEBUG=开发调试
 
 ### 关键路径日志链路设计
 
@@ -42,8 +28,8 @@
   - **外部调用**：调用 `sing-box` 子进程前记录命令与输入/输出路径，调用后记录退出码、耗时与错误输出
   - **异常出口**：所有异常分支必须记录 ERROR 日志、上下文（规则文件名、规则键）与堆栈
   - **正常出口**：记录导出产物路径与规则条目摘要
-- **trace_id 传递**：单次批处理或跨步骤流转时通过统一上下文标识串联日志（服务形态下通过 `X-Trace-Id` Header 透传）。
-- **闭环机制**：每次新增一条排障记录到 [`docs/debugging/records/`](./debugging/records/) 时，在"预防措施"小节明确补充：本次故障对应的关键路径是否已具备完整日志？若否，本次修复必须同步补齐日志埋点。
+- **trace_id 传递**：单次批处理或跨步骤流转时通过统一上下文标识串联日志（服务形态下通过 `X-Trace-Id` Header 透传）。当前 CLI 为单进程批处理，尚未注入 `trace_id`；接入时再补，不伪造字段。
+- **闭环机制**：每次新增一条排障记录到 [`docs/debugging/records/`](./debugging/records/README.md) 时，在"预防措施"小节明确补充：本次故障对应的关键路径是否已具备完整日志？若否，本次修复必须同步补齐日志埋点。
 
 ## 指标（Metrics）
 

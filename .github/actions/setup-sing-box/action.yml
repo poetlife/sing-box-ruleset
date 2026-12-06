@@ -1,0 +1,29 @@
+name: Setup sing-box
+description: Install the pinned sing-box CLI used by compile and release jobs
+
+inputs:
+  version:
+    description: sing-box version without the leading v
+    required: false
+    default: "1.14.7"
+  sha256:
+    description: SHA-256 of the pinned Linux amd64 tarball
+    required: false
+    default: "f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a"
+
+runs:
+  using: composite
+  steps:
+    - name: Install sing-box
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="${{ inputs.version }}"
+        archive="/tmp/sing-box-${version}-linux-amd64.tar.gz"
+        curl -fsSL \
+          "https://github.com/SagerNet/sing-box/releases/download/v${version}/sing-box-${version}-linux-amd64.tar.gz" \
+          -o "${archive}"
+        echo "${{ inputs.sha256 }}  ${archive}" | sha256sum -c -
+        tar -xzf "${archive}" -C /tmp
+        sudo install -m 0755 "/tmp/sing-box-${version}-linux-amd64/sing-box" /usr/local/bin/sing-box
+        sing-box version

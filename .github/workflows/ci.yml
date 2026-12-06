@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: setup-uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: install-dependencies
+        run: uv sync --frozen
+
+      - name: lint
+        run: uv run ruff check .
+
+      - name: test
+        run: uv run pytest
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: setup-uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: setup-sing-box
+        uses: ./.github/actions/setup-sing-box
+
+      - name: install-runtime-dependencies
+        run: uv sync --frozen --no-dev
+
+      - name: compile-rulesets
+        run: uv run --no-dev python convert.py --require-sing-box
+
+      - name: upload-rulesets
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-rulesets
+          path: output/*
+          if-no-files-found: error

@@ -1,13 +1,6 @@
 from typing import Any, Dict, Iterable, List
 
-RULE_TYPE_ORDER = (
-    "domain",
-    "domain_suffix",
-    "domain_keyword",
-    "domain_regex",
-    "ip_cidr",
-    "ip_cidr6",
-)
+from rule_types import RULE_TYPE_ORDER
 
 
 def _normalize_values(raw_value: Any) -> List[str]:

@@ -1,6 +1,6 @@
 [project]
 name = "sing-box-ruleset"
-version = "0.1.4"
+version = "0.1.5"
 description = "YAML-annotated rulesets compiled to sing-box (.srs) and Clash.Meta Classical (.yaml) formats."
 readme = "README.md"
 requires-python = ">=3.10"

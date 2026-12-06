@@ -11,7 +11,7 @@
 
 | 层级 | 适用场景 | 本项目实际载体与路径 |
 |------|----------|----------------------|
-| **L1 确定性断言** | YAML 规则源格式与字段合法性、SingBox/Clash 转换不变量、输出 JSON/YAML 结构契约、`sing-box rule-set compile` 二进制编译退出码与产物完整性、代码静态检查 | `tests/`（pytest 单元测试与集成/黑盒校验，随功能与规则演进逐步补齐）+ `ruff check .` + `convert.py` 全量编译校验（100% 程序化，硬门禁） |
+| **L1 确定性断言** | YAML 规则源格式与字段合法性、SingBox/Clash 转换不变量、输出 JSON/YAML 结构契约、`sing-box rule-set compile` 二进制编译退出码与产物完整性、代码静态检查 | `tests/`（pytest 单元/集成校验）+ `ruff check .` + `uv run python convert.py --require-sing-box`（100% 程序化，硬门禁；由 `.github/workflows/ci.yml` 与发布流程执行） |
 | **L2 评测与评分** | 非确定性输出、自动化域名分类准确率等（按需使用） | 暂未启用；按需在 `evals/benchmarks/` 建立固定数据集 + 评分脚本 + 通过阈值 |
 | **L3 最小人工核验** | 确实无法客观程序化的客户端实际分流体感与网络环境核验 | 显式记录在对应 `docs/design/<module>.md`，控制在最小集合 |
 | **运行期验证** | 离线无法覆盖的发布链路或真实客户端加载指标（交接 [`docs/evolution/registry.md`](./evolution/registry.md)） | 暂未启用；按需在 `evals/runtime/` 建立可复跑检查脚本 |
@@ -21,17 +21,25 @@
 ## 运行命令
 
 ```bash
-# 运行全量验证（交付、重构与回归默认入口；全量规则编译需本机安装 sing-box CLI）
-uv run ruff check . && uv run pytest && uv run python convert.py
+# 运行全量验证（交付、重构与回归默认入口；本机需安装 sing-box CLI，并需联网拉取锁定的远程规则）
+uv run ruff check . && uv run pytest && uv run python convert.py --require-sing-box
 
-# 仅运行 L1 快速确定性验证（单元测试与核心转换测试）
-uv run pytest
+# 仅运行 L1 快速确定性验证（无网络、无 sing-box 依赖）
+uv run ruff check . && uv run pytest
 
 # 按模块或用例名运行单个验证
 uv run pytest tests/test_<module>.py -k <test_name>
 ```
 
-> 注：当前仓库尚未建立初始 `tests/` 用例；新增功能、修复缺陷或对话中沉淀约束时，在 `tests/` 下以 `test_*.py` 落地对应 pytest 用例。
+## CI 门禁
+
+| 触发 | 工作流 | 门禁 |
+|------|--------|------|
+| push 到 `main`、Pull Request | `.github/workflows/ci.yml` | `ruff check .` + `pytest`；通过后用固定版本 `sing-box` 执行 `convert.py --require-sing-box`，并上传 `output/` 产物 |
+| 推送 Git Tag | `.github/workflows/release.yml` | 同样先跑 lint/测试，再执行必须产出 `.srs` 的全量编译与产物存在性检查，最后发布 Release |
+| 本地提交前 | 手动 | 至少执行 `uv run ruff check . && uv run pytest`；涉及产物逻辑时再跑 `--require-sing-box` |
+
+> 测试与规则新增：在 `tests/` 下以 `test_*.py` 落地；修复远程解析、产物映射或发布链路缺陷时，必须同时补一个可复跑的回归用例。
 
 ## 结果判读规范
 

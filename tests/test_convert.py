@@ -4,7 +4,7 @@ import subprocess
 import pytest
 import yaml
 
-from convert import ClassicalClashRuleSet, SingBoxRuleSet, compile_all, compile_ruleset_file
+from convert import ClassicalClashRuleSet, SingBoxRuleSet, compile_all, compile_ruleset_file, main
 
 
 def test_compile_ruleset_file_merges_remote_and_local(tmp_path, monkeypatch):
@@ -139,6 +139,43 @@ def test_singbox_binary_compile_failure_raises(tmp_path, monkeypatch):
         sb.to_binary(str(tmp_path / "in.json"), str(tmp_path / "out.srs"))
 
 
+def test_singbox_missing_binary_is_optional_locally(tmp_path, monkeypatch):
+    monkeypatch.setattr("convert.shutil.which", lambda _: None)
+
+    sb = SingBoxRuleSet()
+    sb.parse_rules([{"domain_suffix": ["openai.com"]}])
+
+    compiled = sb.to_binary(str(tmp_path / "in.json"), str(tmp_path / "out.srs"))
+    assert compiled is False
+    assert (tmp_path / "in.json").exists()
+    assert not (tmp_path / "out.srs").exists()
+
+
+def test_singbox_missing_binary_required_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr("convert.shutil.which", lambda _: None)
+
+    sb = SingBoxRuleSet()
+    sb.parse_rules([{"domain_suffix": ["openai.com"]}])
+
+    with pytest.raises(RuntimeError, match="sing-box CLI"):
+        sb.to_binary(str(tmp_path / "in.json"), str(tmp_path / "out.srs"), required=True)
+
+
+def test_singbox_compile_success_without_output_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr("convert.shutil.which", lambda _: "/usr/bin/sing-box")
+
+    def fake_run(cmd, capture_output, text, check):
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("convert.subprocess.run", fake_run)
+
+    sb = SingBoxRuleSet()
+    sb.parse_rules([{"domain_suffix": ["openai.com"]}])
+
+    with pytest.raises(RuntimeError, match="产物缺失"):
+        sb.to_binary(str(tmp_path / "in.json"), str(tmp_path / "out.srs"))
+
+
 def test_ruleset_class_supported_keys():
     sb = SingBoxRuleSet()
     sb.parse_rules(
@@ -148,6 +185,7 @@ def test_ruleset_class_supported_keys():
             {"domain_keyword": ["kw"]},
             {"domain_regex": ["^re$"]},
             {"ip_cidr": ["1.1.1.0/24"]},
+            {"ip_cidr6": ["2400:cb00::/32"]},
         ]
     )
     assert sb.to_dict()["rules"] == [
@@ -155,6 +193,7 @@ def test_ruleset_class_supported_keys():
         {"domain_suffix": ["b.com"]},
         {"domain_keyword": ["kw"]},
         {"domain_regex": ["^re$"]},
+        {"ip_cidr": ["1.1.1.0/24", "2400:cb00::/32"]},
     ]
 
     clash = ClassicalClashRuleSet()
@@ -176,3 +215,34 @@ def test_ruleset_class_supported_keys():
         "IP-CIDR,1.1.1.0/24",
         "IP-CIDR6,2400:cb00::/32",
     ]
+
+
+def test_compile_all_rejects_empty_rulesets_dir(tmp_path):
+    with pytest.raises(RuntimeError, match="未找到任何规则集"):
+        compile_all(
+            rulesets_dir=str(tmp_path / "missing"),
+            sources_dir=str(tmp_path / "sources"),
+            output_dir=str(tmp_path / "output"),
+        )
+
+
+def test_main_passes_require_sing_box_flag(monkeypatch):
+    captured = {}
+
+    def fake_compile_all(**kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr("convert.compile_all", fake_compile_all)
+
+    assert main(["--require-sing-box"]) == 0
+    assert captured["require_singbox"] is True
+
+
+def test_main_returns_nonzero_on_compile_failure(monkeypatch):
+    def failing_compile_all(**kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("convert.compile_all", failing_compile_all)
+
+    assert main([]) == 1

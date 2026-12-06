@@ -1,8 +1,14 @@
+import hashlib
 import json
 
 import pytest
 
-from remote_rules import detect_format, load_remote_rules, parse_remote_content
+from remote_rules import (
+    detect_format,
+    load_remote_rules,
+    parse_clash_rules,
+    parse_remote_content,
+)
 
 
 @pytest.mark.parametrize(
@@ -182,3 +188,82 @@ def test_load_remote_rules_propagates_fetch_error():
 
     with pytest.raises(RuntimeError, match="network error"):
         load_remote_rules([{"url": "https://example.com/ai.json"}], fetcher=failing_fetcher)
+
+
+def test_parse_clash_regex_with_comma_is_not_truncated():
+    content = (
+        "payload:\n"
+        "  - DOMAIN-REGEX,^a{1,3}\\.com$\n"
+        "  - IP-CIDR,1.1.1.0/24,no-resolve\n"
+        "  - IP-CIDR6,2400:cb00::/32,no-resolve\n"
+    )
+    assert parse_clash_rules(content) == [
+        {"domain_regex": ["^a{1,3}\\.com$"]},
+        {"ip_cidr": ["1.1.1.0/24"]},
+        {"ip_cidr6": ["2400:cb00::/32"]},
+    ]
+
+
+def test_load_remote_rules_verifies_sha256():
+    payload = json.dumps({"version": 1, "rules": [{"domain_suffix": ["openai.com"]}]})
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    result = load_remote_rules(
+        [{"url": "https://example.com/ai.json", "format": "sing-box", "sha256": digest}],
+        fetcher=lambda _: payload,
+    )
+    assert result == [{"domain_suffix": ["openai.com"]}]
+
+
+def test_load_remote_rules_rejects_sha256_mismatch():
+    payload = json.dumps({"version": 1, "rules": [{"domain_suffix": ["openai.com"]}]})
+    with pytest.raises(ValueError, match="sha256"):
+        load_remote_rules(
+            [{"url": "https://example.com/ai.json", "format": "sing-box", "sha256": "0" * 64}],
+            fetcher=lambda _: payload,
+        )
+
+
+def test_load_remote_rules_rejects_empty_or_html_content():
+    with pytest.raises(ValueError, match="为空"):
+        load_remote_rules([{"url": "https://example.com/ai.json"}], fetcher=lambda _: "  \n")
+
+    with pytest.raises(ValueError, match="HTML"):
+        load_remote_rules(
+            [{"url": "https://example.com/ai.json"}],
+            fetcher=lambda _: "<html><body>rate limited</body></html>",
+        )
+
+
+def test_load_remote_rules_rejects_zero_parsed_rules():
+    with pytest.raises(ValueError, match="未解析出任何规则"):
+        load_remote_rules(
+            [{"url": "https://example.com/list", "format": "v2fly"}],
+            fetcher=lambda _: "# only a comment\n",
+        )
+
+
+def test_load_remote_rules_rejects_invalid_cidr():
+    payload = "DOMAIN-SUFFIX,good.example.com\nIP-CIDR,999.1.1.1/24\n"
+    with pytest.raises(ValueError, match="非法 CIDR"):
+        load_remote_rules(
+            [{"url": "https://example.com/list", "format": "clash"}],
+            fetcher=lambda _: payload,
+        )
+
+
+def test_load_remote_rules_rejects_cidr_without_prefix():
+    payload = "IP-CIDR,1.1.1.1\n"
+    with pytest.raises(ValueError, match="前缀长度"):
+        load_remote_rules(
+            [{"url": "https://example.com/list", "format": "clash"}],
+            fetcher=lambda _: payload,
+        )
+
+
+def test_load_remote_rules_rejects_ip_in_domain_slot():
+    payload = "DOMAIN,1.1.1.1\n"
+    with pytest.raises(ValueError, match="域名位置出现了 IP"):
+        load_remote_rules(
+            [{"url": "https://example.com/list", "format": "clash"}],
+            fetcher=lambda _: payload,
+        )

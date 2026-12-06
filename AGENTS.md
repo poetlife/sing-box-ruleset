@@ -9,15 +9,20 @@
 - `rulesets/`：带注释的 YAML 规则源文件（如 `mainland-only.yml`、`proxy-only.yml`、`cloudflare.yml`）
 - `convert.py`：规则解析、格式转换与调用 `sing-box rule-set compile` 的主脚本
 - `sources/`、`output/`：编译期生成目录（已在 `.gitignore` 忽略）
-- `.github/workflows/release.yml`：CI 编译与 Tag 自动发布流程（保留最近 5 个 release/tag）
+- `.github/workflows/ci.yml`：push/PR 的 lint、单元测试与固定版本 sing-box 全量编译门禁
+- `.github/workflows/release.yml`：Tag 发布流程（先跑 lint/测试与产物校验，保留最近 5 个 release/tag）
+- `.github/actions/setup-sing-box/`：CI 与发布共用的 sing-box 固定版本安装入口
 - `pyproject.toml` / `uv.lock`：Python 依赖（`uv`）与 `ruff` 代码规范配置（保留 `requirements.txt` 以兼容旧用法）
 
 ```bash
 # 安装依赖（uv）
 uv sync
 
-# 编译全部规则集（需本机安装 sing-box CLI 以生成 .srs）
+# 编译全部规则集（需本机安装 sing-box CLI 以生成 .srs；缺失时跳过 .srs）
 uv run python convert.py
+
+# CI/发布同款严格编译：缺 sing-box 或产物缺失直接失败
+uv run python convert.py --require-sing-box
 
 # 代码规范检查与测试
 uv run ruff check .
@@ -43,6 +48,7 @@ uv run pytest
 | 历史排障记录 | [docs/debugging/registry.md](docs/debugging/registry.md) | 查问题前先检索同质症状 |
 | 持续进化索引 | [docs/evolution/registry.md](docs/evolution/registry.md) | 从事实数据到改进验证的跨周期状态 |
 | 远程社区规则吸收 | [docs/design/remote-rules.md](docs/design/remote-rules.md) | `remote_rules` 拉取、多格式解析、合并去重与容错契约 |
+| 规则集编译 | [docs/design/convert.md](docs/design/convert.md) | 输入/输出契约、规则类型映射、失败语义与发布门禁 |
 
 > 功能设计文档位于 `docs/design/`，每个模块一个文件；程序化验证载体与运行入口统一索引于 `docs/evaluation.md`。新增模块时在此表格追加一行。
 

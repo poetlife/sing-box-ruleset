@@ -1,9 +1,8 @@
 # 规则集
-sing-box: false # 是否转换为sing-box规则
+sing-box: true # 是否转换为sing-box规则
 clash: true # 是否转换为clash规则
 rules: # see https://sing-box.sagernet.org/zh/configuration/rule-set/headless-rule/
-  # 目前sing-box规则中ip_cidr和source_ip_cidr与clash.meta中的定义不一样
-  # 但常用的还是clash相关的内容，因此这里其实就不转换为sing-box规则
+  # sing-box 的 ip_cidr 同样匹配目标 IP；ip_cidr6 在 sing-box 输出中会统一写为 ip_cidr
   - ip_cidr: # 包含cloudflare的IPv4地址
     # https://www.cloudflare.com/zh-cn/ips/ cloudflare CDN
     - 173.245.48.0/20
@@ -21,8 +20,8 @@ rules: # see https://sing-box.sagernet.org/zh/configuration/rule-set/headless-ru
     - 104.24.0.0/14
     - 172.64.0.0/13
     - 131.0.72.0/22
-  - ip_cidr6: # 包含cloudflare的IPv4地址
-    # cloudflare CDN Ipv6
+  - ip_cidr6: # 包含cloudflare的IPv6地址
+    # cloudflare CDN IPv6
     - 2400:cb00::/32
     - 2606:4700::/32
     - 2803:f800::/32

@@ -4,9 +4,11 @@ clash: true # 是否转换为clash规则
 # 该规则集中包含一定不能走中国大陆(含香港、澳门，不含台湾地区)的服务
 version: 1 # see https://sing-box.sagernet.org/zh/configuration/rule-set/source-format/
 # 编译时动态拉取并合并去重社区规则（支持 sing-box / clash / metacubex-list / v2fly 格式）
+# URL 固定到上游 commit，并用 sha256 锁定内容，避免同一 tag 重编时产物漂移。
 remote_rules:
-  - url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ai-!cn.json
+  - url: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/5864ccbd4a7eb90c25f6fe6207348b922a9e07eb/geo/geosite/category-ai-!cn.json
     format: sing-box
+    sha256: 6c19fe88948f4f72c3e8577b72b5d45654cc322887754893a69414715893e877
 rules: # see https://sing-box.sagernet.org/zh/configuration/rule-set/headless-rule/
   - domain_suffix:
     # openai（本地补充与兜底，与 remote_rules 自动合并去重）

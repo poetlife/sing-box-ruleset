@@ -24,6 +24,7 @@
 | 远程社区规则拉取与多格式解析 | `load_remote_rules` | `remote_rules.py` |
 | 规则块规范化与跨源去重合并 | `merge_rules` | `rule_merger.py` |
 | sing-box / Clash 规则集编译与导出 | `compile_ruleset_file` | `convert.py` |
+| 规则类型与目标格式映射 | `RULE_TYPE_ORDER` / `SINGBOX_FIELD_MAP` / `CLASH_FIELD_MAP` / `CLASH_TYPE_MAP` | `rule_types.py` |
 
 ## 副作用类（Side Effects）
 

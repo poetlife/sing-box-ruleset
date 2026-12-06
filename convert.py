@@ -1,21 +1,23 @@
+import argparse
 import json
 import os
 import shutil
 import subprocess
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import yaml
 from loguru import logger
 
 from remote_rules import Fetcher, load_remote_rules
 from rule_merger import merge_rules
+from rule_types import CLASH_FIELD_MAP, SINGBOX_FIELD_MAP
 
 
 class CommonRuleSet:
     """通用的规则集"""
 
-    allow_rules: Dict[str, str] = {}  # 允许的规则转换
+    allow_rules: Mapping[str, str] = {}  # 允许的规则转换
 
     extra_fields: Dict[str, Any] = {}  # 额外需要的字段
 
@@ -36,7 +38,11 @@ class CommonRuleSet:
         for rule in rules:
             for key, vals in rule.items():
                 if key in self.allow_keys:
-                    self.rules.append({self.allow_rules[key]: vals})
+                    mapped_key = self.allow_rules[key]
+                    if self.rules and mapped_key in self.rules[-1]:
+                        self.rules[-1][mapped_key].extend(vals)
+                    else:
+                        self.rules.append({mapped_key: list(vals)})
                 else:
                     logger.warning(
                         "{name}不包含规则集{rule}",
@@ -62,12 +68,7 @@ class CommonRuleSet:
 class SingBoxRuleSet(CommonRuleSet):
     """sing-box规则集"""
 
-    allow_rules = {
-        "domain": "domain",
-        "domain_suffix": "domain_suffix",
-        "domain_keyword": "domain_keyword",
-        "domain_regex": "domain_regex",
-    }
+    allow_rules = SINGBOX_FIELD_MAP
     extra_fields = {"version": 1}
 
     def to_json(self, path: str):
@@ -75,7 +76,7 @@ class SingBoxRuleSet(CommonRuleSet):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(self.to_dict(), f, indent=2, ensure_ascii=False)
 
-    def to_binary(self, source_path: str, dst_path: str):
+    def to_binary(self, source_path: str, dst_path: str, required: bool = False) -> bool:
         logger.info(
             "{name}导出为sing-box二进制ruleset文件：{source} - {dst}",
             name=self.__class__.__name__,
@@ -86,8 +87,11 @@ class SingBoxRuleSet(CommonRuleSet):
 
         sing_box_bin = shutil.which("sing-box")
         if not sing_box_bin:
+            if required:
+                logger.error("未检测到 sing-box CLI，但当前运行要求必须生成 .srs: {dst}", dst=dst_path)
+                raise RuntimeError("未检测到 sing-box CLI，无法生成 .srs 二进制规则集")
             logger.warning("未检测到 sing-box CLI，跳过二进制编译: {dst}", dst=dst_path)
-            return
+            return False
 
         cmd = [sing_box_bin, "rule-set", "compile", source_path, "-o", dst_path]
         start = time.monotonic()
@@ -102,24 +106,23 @@ class SingBoxRuleSet(CommonRuleSet):
                 stderr=result.stderr.strip(),
             )
             raise RuntimeError(f"sing-box 编译失败 (exit={result.returncode}): {result.stderr.strip()}")
+
+        if not os.path.isfile(dst_path) or os.path.getsize(dst_path) == 0:
+            logger.error("sing-box 编译命令返回成功，但产物不存在或为空: {dst}", dst=dst_path)
+            raise RuntimeError(f"sing-box 产物缺失或为空: {dst_path}")
+
         logger.info(
             "sing-box 编译成功: dst={dst}, elapsed={elapsed:.2f}s",
             dst=dst_path,
             elapsed=elapsed,
         )
+        return True
 
 
 class ClassicalClashRuleSet(CommonRuleSet):
     """Clash.Meta Classical规则集"""
 
-    allow_rules = {
-        "domain": "DOMAIN",
-        "domain_suffix": "DOMAIN-SUFFIX",
-        "domain_keyword": "DOMAIN-KEYWORD",
-        "domain_regex": "DOMAIN-REGEX",
-        "ip_cidr": "IP-CIDR",
-        "ip_cidr6": "IP-CIDR6",
-    }
+    allow_rules = CLASH_FIELD_MAP
 
     rules_key = "payload"
 
@@ -152,6 +155,7 @@ def compile_ruleset_file(
     sources_dir: str = "sources",
     output_dir: str = "output",
     fetcher: Optional[Fetcher] = None,
+    require_singbox: bool = False,
 ) -> Dict[str, Any]:
     """解析单个规则集 YAML（含 remote_rules 与本地 rules）并编译导出对应产物。"""
     filename = os.path.basename(path)
@@ -167,6 +171,12 @@ def compile_ruleset_file(
     enable_singbox = bool(data.get("sing-box", False))
     remote_specs = data.get("remote_rules") or []
     local_rules = data.get("rules") or []
+
+    unknown_keys = sorted(set(data) - {"sing-box", "clash", "version", "remote_rules", "rules"})
+    if unknown_keys:
+        logger.warning("规则集包含未知顶层字段，已忽略: {file}, keys={keys}", file=name, keys=unknown_keys)
+    if not enable_clash and not enable_singbox:
+        logger.warning("规则集未启用任何输出格式: {file}", file=name)
 
     logger.info(
         "处理文件：{file} (sing-box={singbox}, clash={clash}, remote_sources={remote_count})",
@@ -185,11 +195,15 @@ def compile_ruleset_file(
         clash_rule = ClassicalClashRuleSet()
         clash_rule.parse_rules(merged_rules)
         clash_rule.to_yaml(clash_output)
+        if not os.path.isfile(clash_output) or os.path.getsize(clash_output) == 0:
+            raise RuntimeError(f"Clash 规则集产物缺失或为空: {clash_output}")
 
     if enable_singbox:
         singbox_rule = SingBoxRuleSet()
         singbox_rule.parse_rules(merged_rules)
-        singbox_rule.to_binary(source_path=source, dst_path=output)
+        singbox_rule.to_binary(source_path=source, dst_path=output, required=require_singbox)
+        if not os.path.isfile(source) or os.path.getsize(source) == 0:
+            raise RuntimeError(f"sing-box 规则源 JSON 缺失或为空: {source}")
 
     return {
         "name": name,
@@ -204,6 +218,7 @@ def compile_all(
     sources_dir: str = "sources",
     output_dir: str = "output",
     fetcher: Optional[Fetcher] = None,
+    require_singbox: bool = False,
 ) -> List[Dict[str, Any]]:
     """编译目录下全部规则集文件。"""
     mkdir(sources_dir)
@@ -221,10 +236,40 @@ def compile_all(
                         sources_dir=sources_dir,
                         output_dir=output_dir,
                         fetcher=fetcher,
+                        require_singbox=require_singbox,
                     )
                 )
+    if not results:
+        raise RuntimeError(f"未找到任何规则集文件: {rulesets_dir}")
     return results
 
 
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="编译 rulesets/*.yml 为 sing-box 与 Clash.Meta 规则集")
+    parser.add_argument("--rulesets-dir", default="rulesets")
+    parser.add_argument("--sources-dir", default="sources")
+    parser.add_argument("--output-dir", default="output")
+    parser.add_argument(
+        "--require-sing-box",
+        action="store_true",
+        help="缺少 sing-box CLI 或产物缺失时直接失败（CI/发布使用）",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        results = compile_all(
+            rulesets_dir=args.rulesets_dir,
+            sources_dir=args.sources_dir,
+            output_dir=args.output_dir,
+            require_singbox=args.require_sing_box,
+        )
+    except Exception:
+        logger.exception("规则集编译失败")
+        return 1
+
+    logger.info("规则集编译完成：{count} 个", count=len(results))
+    return 0
+
+
 if __name__ == "__main__":
-    compile_all()
+    raise SystemExit(main())

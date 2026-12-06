@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 import json
 import time
@@ -10,21 +11,11 @@ import yaml
 from loguru import logger
 
 from rule_merger import merge_rules, normalize_rule_blocks
+from rule_types import CLASH_TYPE_MAP, SINGBOX_PARSE_KEYS
 
 Fetcher = Callable[[str], str]
 
 SUPPORTED_FORMATS = ("auto", "sing-box", "clash", "metacubex-list", "v2fly")
-
-CLASH_TYPE_MAP = {
-    "DOMAIN": "domain",
-    "DOMAIN-SUFFIX": "domain_suffix",
-    "DOMAIN-KEYWORD": "domain_keyword",
-    "DOMAIN-REGEX": "domain_regex",
-    "IP-CIDR": "ip_cidr",
-    "IP-CIDR6": "ip_cidr6",
-}
-
-SINGBOX_RULE_KEYS = ("domain", "domain_suffix", "domain_keyword", "domain_regex", "ip_cidr")
 
 
 def fetch_url(url: str, timeout: float = 15.0, retries: int = 2) -> str:
@@ -88,6 +79,57 @@ def _classify_cidr(value: str) -> Optional[str]:
         return None
 
 
+def _verify_sha256(content: str, expected: str, url: str) -> None:
+    expected = expected.strip().lower()
+    if len(expected) != 64 or any(ch not in "0123456789abcdef" for ch in expected):
+        raise ValueError(f"remote_rules.sha256 不是合法的 64 位十六进制字符串: {url}")
+    actual = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if actual != expected:
+        raise ValueError(f"远程规则 sha256 校验失败: url={url}, expected={expected}, actual={actual}")
+
+
+def _validate_remote_content(content: str, url: str) -> None:
+    stripped = content.lstrip("\ufeff \t\r\n") if content else ""
+    if not stripped:
+        raise ValueError(f"远程规则内容为空: {url}")
+    if stripped.startswith("<"):
+        raise ValueError(f"远程规则返回的是 HTML 而不是规则内容: {url}")
+
+
+def _validate_domain_value(value: str, rule_type: str, url: str) -> None:
+    if not value or any(ch.isspace() for ch in value) or any(ch in value for ch in "<>/"):
+        raise ValueError(f"远程规则包含非法域名: url={url}, {rule_type}={value!r}")
+    if value.startswith(".") or value.endswith("."):
+        raise ValueError(f"远程规则域名不能以点开头或结尾: url={url}, {rule_type}={value!r}")
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return
+    raise ValueError(f"远程规则在域名位置出现了 IP 地址: url={url}, {rule_type}={value!r}")
+
+
+def _validate_rule_blocks(blocks: List[Dict[str, List[str]]], url: str) -> None:
+    """校验远程规则值的基本语法，避免 HTML/坏 CIDR 等污染产物。"""
+    for block in blocks:
+        for rule_type, values in block.items():
+            for value in values:
+                if rule_type in {"domain", "domain_suffix"}:
+                    _validate_domain_value(value, rule_type, url)
+                elif rule_type in {"ip_cidr", "ip_cidr6"}:
+                    if "/" not in value:
+                        raise ValueError(f"远程规则 CIDR 缺少前缀长度: url={url}, {rule_type}={value!r}")
+                    try:
+                        network = ipaddress.ip_network(value, strict=False)
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"远程规则包含非法 CIDR: url={url}, {rule_type}={value!r}"
+                        ) from exc
+                    if rule_type == "ip_cidr6" and network.version != 6:
+                        raise ValueError(f"ip_cidr6 中出现了 IPv4 地址: url={url}, value={value!r}")
+                    if rule_type == "ip_cidr" and network.version != 4:
+                        raise ValueError(f"ip_cidr 中出现了 IPv6 地址: url={url}, value={value!r}")
+
+
 def detect_format(content: str, url: str = "") -> str:
     """根据 URL 后缀与文本特征自动识别上游规则格式。"""
     stripped = content.lstrip()
@@ -121,10 +163,12 @@ def parse_singbox_rules(content: str) -> List[Dict[str, List[str]]]:
         raise ValueError("sing-box 规则 JSON 缺少有效的 rules 列表")
 
     parsed: List[Dict[str, List[str]]] = []
+    skipped_keys: Set[str] = set()
     for block in data["rules"]:
         if not isinstance(block, dict):
             continue
-        for key in SINGBOX_RULE_KEYS:
+        skipped_keys.update(key for key in block if key not in SINGBOX_PARSE_KEYS)
+        for key in SINGBOX_PARSE_KEYS:
             if key not in block:
                 continue
             raw_val = block[key]
@@ -149,6 +193,9 @@ def parse_singbox_rules(content: str) -> List[Dict[str, List[str]]]:
                 cleaned = [str(v).strip() for v in values if str(v).strip()]
                 if cleaned:
                     parsed.append({key: cleaned})
+
+    if skipped_keys:
+        logger.warning("sing-box 远程规则中跳过不支持的字段: {keys}", keys=sorted(skipped_keys))
     return normalize_rule_blocks(parsed)
 
 
@@ -180,13 +227,16 @@ def parse_clash_rules(content: str) -> List[Dict[str, List[str]]]:
     parsed: List[Dict[str, List[str]]] = []
     skipped_types: Set[str] = set()
     for line in lines:
-        parts = [part.strip() for part in line.split(",")]
-        if len(parts) < 2:
+        rule_type_raw, separator, rest = line.partition(",")
+        if not separator:
             continue
-        rule_type = parts[0].upper()
-        value = parts[1]
+        rule_type = rule_type_raw.strip().upper()
+        value = rest.strip()
         if not value:
             continue
+        # IP 规则的第三个字段是 no-resolve 等附加参数；正则值本身可能含逗号，不能无条件切分。
+        if rule_type in {"IP-CIDR", "IP-CIDR6"}:
+            value = value.split(",", 1)[0].strip()
         mapped = CLASH_TYPE_MAP.get(rule_type)
         if mapped:
             parsed.append({mapped: [value]})
@@ -389,8 +439,13 @@ def load_remote_rules(
         include_tags = spec.get("include_tags") or []
         exclude_values = {str(v).strip() for v in (spec.get("exclude") or []) if str(v).strip()}
         exclude_types = {str(t).strip() for t in (spec.get("exclude_types") or []) if str(t).strip()}
+        expected_sha256 = str(spec.get("sha256") or "").strip()
 
         content = active_fetcher(url)
+        _validate_remote_content(content, url)
+        if expected_sha256:
+            _verify_sha256(content, expected_sha256, url)
+
         blocks = parse_remote_content(
             content,
             fmt=fmt,
@@ -399,7 +454,13 @@ def load_remote_rules(
             exclude_tags=exclude_tags,
             include_tags=include_tags,
         )
+        if not blocks:
+            raise ValueError(f"远程规则未解析出任何规则: url={url}, format={fmt}")
+
         blocks = _filter_rule_blocks(blocks, exclude_values=exclude_values, exclude_types=exclude_types)
+        if not blocks:
+            logger.warning("远程规则经过滤器后为空，请确认过滤条件: url={url}", url=url)
+        _validate_rule_blocks(blocks, url)
         summary = {k: len(v) for block in blocks for k, v in block.items()}
         logger.info("吸收远程规则完成: url={url}, summary={summary}", url=url, summary=summary)
         all_blocks.append(blocks)
